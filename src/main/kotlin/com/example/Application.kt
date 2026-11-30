@@ -2,6 +2,7 @@ package com.example
 
 import com.example.auth.SteamOpenId
 import com.example.cache.FeedItem
+import com.example.cache.FeedPage
 import com.example.cache.SteamCacheService
 import com.example.database.CacheRepository
 import com.example.database.configureDatabases
@@ -13,6 +14,7 @@ import io.ktor.server.response.*
 import io.ktor.server.routing.*
 import io.ktor.server.sessions.*
 import kotlinx.serialization.Serializable
+import com.example.cache.decodeCursor
 
 @Serializable
 data class UserSession(val steamId: String)
@@ -81,9 +83,12 @@ fun Application.module() {
                 return@get
             }
 
-            val feed = try {
+            val limit = (call.request.queryParameters["limit"]?.toIntOrNull() ?: 10)
+                .coerceIn(1, 50)
+
+            val feedPage = try {
                 val friends = steamCacheService.getFriends(session.steamId)
-                steamCacheService.buildFeed(friends.map { it.steamid })
+                steamCacheService.buildFeedPage(friends.map { it.steamid }, cursor = null, limit = limit)
             } catch (e: Exception) {
                 log.error("Feed failed for ${session.steamId}", e)
                 call.respondHtml(HttpStatusCode.BadGateway) {
@@ -93,7 +98,34 @@ fun Application.module() {
             }
 
             call.respondHtml(HttpStatusCode.OK) {
-                page("Лента друзей", renderFeed(session.steamId, feed.items, feed.failedCount))
+                page("Лента друзей", renderFeedPage(session.steamId, feedPage, limit, isFirstPage = true))
+            }
+        }
+
+        get("/feed/more") {
+            val session = call.sessions.get<UserSession>()
+                ?: return@get call.respondText("", status = HttpStatusCode.Unauthorized)
+
+            val limit = (call.request.queryParameters["limit"]?.toIntOrNull() ?: 10)
+                .coerceIn(1, 50)
+            val cursor = call.request.queryParameters["cursor"]?.let(::decodeCursor)
+                ?: return@get call.respondText("invalid cursor", status = HttpStatusCode.BadRequest)
+
+            val feedPage = try {
+                val friends = steamCacheService.getFriends(session.steamId)
+                steamCacheService.buildFeedPage(friends.map { it.steamid }, cursor, limit)
+            } catch (e: Exception) {
+                log.error("Feed page failed for ${session.steamId}", e)
+                return@get call.respondText("Steam unavailable", status = HttpStatusCode.BadGateway)
+            }
+
+            call.respondHtml(HttpStatusCode.OK) {
+                buildString {
+                    feedPage.items.forEach { append(renderCard(it)) }
+                    feedPage.nextCursor?.let {
+                        append(renderLoadMoreButton(it, limit))
+                    }
+                }
             }
         }
     }
@@ -117,45 +149,94 @@ private fun page(title: String, body: String): String = """
 </style></head><body>$body</body></html>
 """.trimIndent()
 
-private fun renderFeed(steamId: String, items: List<FeedItem>, failed: Int): String = buildString {
+private fun renderFeedPage(
+    steamId: String,
+    page: FeedPage,
+    limit: Int,
+    isFirstPage: Boolean
+): String = buildString {
     append("<h1>Лента друзей</h1>")
     append("<p class='muted'>Вы вошли как ${esc(steamId)} · <a href='/logout'>выйти</a></p>")
-    if (failed > 0) append("<p class='muted'>⚠ Не удалось загрузить данные по $failed друзьям</p>")
-
-    if (items.isEmpty()) {
-        append("<p>У вас нет друзей в Steam (или список скрыт настройками приватности).</p>")
-        return@buildString
+    if (page.failedCount > 0) {
+        append("<p class='muted'>Не удалось загрузить данные по ${page.failedCount} друзьям</p>")
     }
 
-    items.forEach { item ->
-        val p = item.player
-        val online = p.personastate != 0
-        val status = when (p.personastate) {
-            0 -> "Оффлайн"; 1 -> "Онлайн"; 2 -> "Занят"; 3 -> "Отошёл"; 4 -> "Спит"
-            5 -> "Хочет играть"; 6 -> "Хочет обменяться"; else -> "Неизвестно"
-        }
-        append("<div class='card'>")
-        p.avatarFull?.let { append("<img class='av' src='${esc(it)}' alt=''>") }
-        append("<strong>${esc(p.personaname ?: p.steamid)}</strong>")
-        append(" <span class='${if (online) "on" else "off"}'>$status</span>")
+    append("<div id='feed-items'>")
+    if (page.items.isEmpty() && isFirstPage) {
+        append("<p>У вас нет друзей в Steam (или список скрыт настройками приватности).</p>")
+    } else {
+        page.items.forEach { append(renderCard(it)) }
+    }
+    append("</div>")
 
-        p.gameExtraInfo?.let { append("<p>Сейчас играет: <strong>${esc(it)}</strong></p>") }
-
-        when {
-            item.gamesError -> append("<p class='muted'>Данные об играх временно недоступны</p>")
-            item.games.isEmpty() -> append("<p class='muted'>Нет недавних игр (или профиль скрыт)</p>")
-            else -> {
-                append("<p class='muted'>Недавно играл:</p><ul>")
-                item.games.take(5).forEach { g ->
-                    val time = g.playtimeTwoWeeks?.let { "$it мин за 2 недели" } ?: "нет данных"
-                    append("<li>${esc(g.name ?: "App ${g.appid}")} — $time</li>")
-                }
-                append("</ul>")
-            }
-        }
-        append("</div>")
+    if (page.nextCursor != null) {
+        append(renderLoadMoreButton(page.nextCursor, limit))
+        append("<script>${LOAD_MORE_JS}</script>")
     }
 }
+
+private fun renderLoadMoreButton(cursor: String, limit: Int): String =
+    "<button id='load-more' class='more' data-cursor='${esc(cursor)}' data-limit='$limit'>" +
+            "Показать ещё</button>"
+
+private fun renderCard(item: FeedItem): String = buildString {
+    val p = item.player
+    val online = p.personastate != 0
+    val status = when (p.personastate) {
+        0 -> "Оффлайн"; 1 -> "Онлайн"; 2 -> "Занят"; 3 -> "Отошёл"; 4 -> "Спит"
+        5 -> "Хочет играть"; 6 -> "Хочет обменяться"; else -> "Неизвестно"
+    }
+    append("<div class='card'>")
+    p.avatarFull?.let { append("<img class='av' src='${esc(it)}' alt=''>") }
+    append("<strong>${esc(p.personaname ?: p.steamid)}</strong>")
+    append(" <span class='${if (online) "on" else "off"}'>$status</span>")
+
+    p.gameExtraInfo?.let { append("<p>Сейчас играет: <strong>${esc(it)}</strong></p>") }
+
+    when {
+        item.gamesError -> append("<p class='muted'>Данные об играх временно недоступны</p>")
+        item.games.isEmpty() -> append("<p class='muted'>Нет недавних игр (или профиль скрыт)</p>")
+        else -> {
+            append("<p class='muted'>Недавно играл:</p><ul>")
+            item.games.take(5).forEach { g ->
+                val time = g.playtimeTwoWeeks?.let { "$it мин за 2 недели" } ?: "нет данных"
+                append("<li>${esc(g.name ?: "App ${g.appid}")} — $time</li>")
+            }
+            append("</ul>")
+        }
+    }
+    append("</div>")
+}
+
+private val LOAD_MORE_JS = """
+document.getElementById('load-more').addEventListener('click', async function() {
+  const btn = this;
+  btn.disabled = true;
+  try {
+    const limit = btn.dataset.limit || '10';
+    const res = await fetch('/feed/more?cursor=' + encodeURIComponent(btn.dataset.cursor) + '&limit=' + limit);
+    if (!res.ok) throw new Error('HTTP ' + res.status);
+    const html = await res.text();
+    const temp = document.createElement('div');
+    temp.innerHTML = html;
+
+    const cardsHtml = Array.from(temp.querySelectorAll('.card'))
+      .map(c => c.outerHTML).join('');
+    document.getElementById('feed-items').insertAdjacentHTML('beforeend', cardsHtml);
+
+    const next = temp.querySelector('#load-more');
+    if (next) {
+      btn.dataset.cursor = next.dataset.cursor;
+      btn.disabled = false;
+    } else {
+      btn.remove();
+    }
+  } catch (e) {
+    btn.disabled = false;
+    alert('Ошибка загрузки: ' + e.message);
+  }
+});
+""".trimIndent()
 
 private suspend inline fun io.ktor.server.application.ApplicationCall.respondHtml(
     status: HttpStatusCode,

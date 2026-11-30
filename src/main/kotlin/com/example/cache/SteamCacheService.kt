@@ -11,6 +11,12 @@ import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.sync.Semaphore
 import kotlinx.coroutines.sync.withPermit
 import org.slf4j.LoggerFactory
+import com.example.cache.FeedCursor
+import com.example.cache.compareFeedItems
+import com.example.cache.encodeCursor
+import com.example.cache.isAfter
+import com.example.cache.toCursor
+import kotlin.compareTo
 
 data class FeedItem(
     val player: PlayerSummary,
@@ -23,12 +29,34 @@ data class FeedResult(
     val failedCount: Int
 )
 
+data class FeedPage(
+    val items: List<FeedItem>,
+    val nextCursor: String?,
+    val failedCount: Int
+)
+
 class SteamCacheService(
     private val steamApiClient: SteamApiClient,
     private val cacheRepository: CacheRepository,
     private val maxConcurrency: Int = 8
 ) {
     private val log = LoggerFactory.getLogger(SteamCacheService::class.java)
+
+    suspend fun buildFeedPage(
+        friendIds: List<String>,
+        cursor: FeedCursor?,
+        limit: Int
+    ): FeedPage = coroutineScope {
+        val full = buildFeed(friendIds)
+        val filtered = if (cursor == null) full.items
+        else full.items.filter { it.isAfter(cursor) }
+        val page = filtered.take(limit)
+        val hasMore = filtered.size > limit
+        val next = if (hasMore && page.isNotEmpty())
+            encodeCursor(page.last().toCursor())
+        else null
+        FeedPage(page, next, full.failedCount)
+    }
 
     suspend fun getFriends(userSteamId: String): List<FriendEntry> {
         cacheRepository.getCachedFriends(userSteamId)?.let { return it }
@@ -92,11 +120,7 @@ class SteamCacheService(
         }.awaitAll()
 
         FeedResult(
-            items = items.sortedWith(
-                compareByDescending<FeedItem> { it.player.personastate != 0 }
-                    .thenByDescending { it.games.sumOf { g -> g.playtimeTwoWeeks ?: 0 } }
-                    .thenBy { it.player.personaname?.lowercase() ?: "" }
-            ),
+            items = items.sortedWith(::compareFeedItems),
             failedCount = items.count { it.gamesError }
         )
     }
