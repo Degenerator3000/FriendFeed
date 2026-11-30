@@ -1,27 +1,36 @@
 services:
-  db:
+  postgres:
     image: postgres:16
+    container_name: steamfeed-postgres
     environment:
       POSTGRES_DB: steamfeed
       POSTGRES_USER: postgres
       POSTGRES_PASSWORD: password
     ports:
       - "5432:5432"
+    volumes:
+      - postgres_data:/var/lib/postgresql/data
     healthcheck:
-      test: ["CMD-SHELL", "pg_isready -U postgres"]
+      test: [ "CMD-SHELL", "pg_isready -U postgres -d steamfeed" ]
       interval: 5s
-      timeout: 3s
-      retries: 5
+      timeout: 5s
+      retries: 10
+    restart: unless-stopped
 
   app:
     build: .
+    container_name: steamfeed-app
     ports:
       - "8080:8080"
     depends_on:
-      db:
+      postgres:
         condition: service_healthy
     environment:
       STEAM_API_KEY: "${STEAM_API_KEY}"
-      DATABASE_URL: "jdbc:postgresql://db:5432/steamfeed"
-      DATABASE_USER: "postgres"
-      DATABASE_PASSWORD: "password"
+      DB_URL: "jdbc:postgresql://postgres:5432/steamfeed"
+      DB_USER: "postgres"
+      DB_PASSWORD: "password"
+    restart: unless-stopped
+
+volumes:
+  postgres_data:

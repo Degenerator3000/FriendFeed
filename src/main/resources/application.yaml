@@ -6,9 +6,10 @@ ktor:
       - com.example.ApplicationKt.module
 
 storage:
-  jdbcURL: "jdbc:postgresql://localhost:5432/steamfeed"
+  jdbcURL: "jdbc:postgresql://postgres:5432/steamfeed"
   user: "postgres"
   password: "password"
+  poolSize: 10
 
 steam:
   api:
