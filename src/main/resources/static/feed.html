@@ -1,0 +1,47 @@
+<!doctype html>
+<html lang="ru">
+<head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <title>Лента друзей — Friend Feed</title>
+    <link rel="stylesheet" href="/css/style.css">
+</head>
+<body>
+<header class="topbar">
+    <div class="brand">Friend Feed</div>
+    <div class="user-info">
+        <span id="steamid" class="muted"></span>
+        <button id="refresh" class="btn">Обновить</button>
+        <a href="/logout" class="btn btn-ghost">Выйти</a>
+    </div>
+</header>
+
+<main>
+    <section id="groups-section" class="panel hidden">
+        <h2>Сейчас играют</h2>
+        <div id="groups" class="groups"></div>
+    </section>
+
+    <section id="trends-section" class="panel hidden">
+        <h2>Топ игр за 2 недели</h2>
+        <ol id="trends" class="trends"></ol>
+    </section>
+
+    <div class="filters">
+        <div class="chips">
+            <button class="chip active" data-filter="all">Все</button>
+            <button class="chip" data-filter="online">Онлайн</button>
+            <button class="chip" data-filter="playing">В игре</button>
+        </div>
+        <input type="search" id="search" placeholder="Поиск по имени или игре...">
+    </div>
+
+    <section id="feed" class="feed"></section>
+    <div id="loading" class="loading hidden">Загрузка...</div>
+    <div id="empty" class="empty hidden">У вас нет друзей или список скрыт настройками приватности.</div>
+    <div id="sentinel" class="sentinel"></div>
+</main>
+
+<script src="/js/feed.js"></script>
+</body>
+</html>

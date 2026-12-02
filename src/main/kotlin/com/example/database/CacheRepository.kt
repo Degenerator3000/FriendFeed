@@ -10,6 +10,10 @@ import org.jetbrains.exposed.sql.SqlExpressionBuilder.eq
 import org.jetbrains.exposed.sql.transactions.transaction
 import java.time.Duration
 import java.time.Instant
+import com.example.cache.SteamCacheService
+import org.jetbrains.exposed.sql.SqlExpressionBuilder.inList
+import org.jetbrains.exposed.sql.countDistinct
+import org.jetbrains.exposed.sql.sum
 
 class CacheRepository(
     private val friendsTtl: Duration = Duration.ofMinutes(30),
@@ -130,6 +134,38 @@ class CacheRepository(
                     imgIconUrl = it[RecentlyPlayedGamesTable.imgIconUrl]
                 )
             }
+    }
+
+    suspend fun findGameTrends(steamIds: List<String>, limit: Int): List<SteamCacheService.GameTrend> = db {
+        if (steamIds.isEmpty()) return@db emptyList()
+        val cnt = RecentlyPlayedGamesTable.steamId.countDistinct()
+        val total = RecentlyPlayedGamesTable.playtime2Weeks.sum()
+        RecentlyPlayedGamesTable
+            .select(RecentlyPlayedGamesTable.name, cnt, total)
+            .where {
+                (RecentlyPlayedGamesTable.steamId inList steamIds) and
+                        RecentlyPlayedGamesTable.playtime2Weeks.isNotNull() and
+                        RecentlyPlayedGamesTable.name.isNotNull()
+            }
+            .groupBy(RecentlyPlayedGamesTable.name)
+            .orderBy(total to SortOrder.DESC)
+            .limit(limit)
+            .mapNotNull { row ->
+                val name = row[RecentlyPlayedGamesTable.name] ?: return@mapNotNull null
+                SteamCacheService.GameTrend(
+                    gameName = name,
+                    friendCount = row[cnt].toInt(),
+                    totalPlaytime = row[total] ?: 0
+                )
+            }
+    }
+
+    suspend fun invalidateForFriends(friendIds: List<String>) {
+        if (friendIds.isEmpty()) return
+        db {
+            PlayerSummariesTable.deleteWhere { PlayerSummariesTable.steamId inList friendIds }
+            RecentGamesCacheTable.deleteWhere { RecentGamesCacheTable.steamId inList friendIds }
+        }
     }
 
     suspend fun cacheRecentlyPlayedGames(steamId: String, games: List<RecentlyPlayedGame>) = db {

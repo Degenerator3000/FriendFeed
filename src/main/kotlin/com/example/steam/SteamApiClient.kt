@@ -54,11 +54,6 @@ class SteamApiClient(
         }
     }
 
-    suspend fun getRaw(endpoint: String): String {
-        val response = client.get(endpoint)
-        return response.bodyAsText()
-    }
-
     suspend fun getFriendIds(steamId: String): List<String> {
         val response = client.get("/ISteamUser/GetFriendList/v1/") {
             parameter("steamid", steamId)

@@ -11,13 +11,12 @@ import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.sync.Semaphore
 import kotlinx.coroutines.sync.withPermit
 import org.slf4j.LoggerFactory
-import com.example.cache.FeedCursor
-import com.example.cache.compareFeedItems
-import com.example.cache.encodeCursor
-import com.example.cache.isAfter
-import com.example.cache.toCursor
-import kotlin.compareTo
+import kotlinx.serialization.Serializable
+import java.time.Duration
+import java.time.Instant
+import java.util.concurrent.ConcurrentHashMap
 
+@Serializable
 data class FeedItem(
     val player: PlayerSummary,
     val games: List<RecentlyPlayedGame>,
@@ -92,6 +91,44 @@ class SteamCacheService(
         return games
     }
 
+    private val lastRefresh = ConcurrentHashMap<String, Instant>()
+    private val refreshCooldownSeconds = 30L
+
+    suspend fun getCurrentGameGroups(friendIds: List<String>, maxGroups: Int = 5): List<GameGroup> {
+        if (friendIds.isEmpty()) return emptyList()
+        val summaries = cacheRepository.getCachedPlayerSummaries(friendIds)
+        return summaries.values
+            .filter { it.gameExtraInfo != null && it.personastate != 0 }
+            .groupBy { it.gameExtraInfo!! }
+            .map { (game, players) ->
+                GameGroup(
+                    gameName = game,
+                    players = players.sortedBy { it.personaname ?: "" }
+                )
+            }
+            .sortedByDescending { it.players.size }
+            .take(maxGroups)
+    }
+
+    suspend fun getGameTrends(friendIds: List<String>, limit: Int = 5): List<GameTrend> =
+        cacheRepository.findGameTrends(friendIds, limit)
+
+    suspend fun refreshForUser(userSteamId: String): Boolean {
+        val last = lastRefresh[userSteamId]
+        val now = Instant.now()
+        if (last != null && Duration.between(last, now).seconds < refreshCooldownSeconds) return false
+        lastRefresh[userSteamId] = now
+        val friends = getFriends(userSteamId).map { it.steamid }
+        cacheRepository.invalidateForFriends(friends)
+        return true
+    }
+
+    fun refreshRetryAfter(userSteamId: String): Int {
+        val last = lastRefresh[userSteamId] ?: return 0
+        val elapsed = Duration.between(last, Instant.now()).seconds
+        return (refreshCooldownSeconds - elapsed).toInt().coerceAtLeast(0)
+    }
+
     suspend fun buildFeed(friendIds: List<String>): FeedResult = coroutineScope {
         if (friendIds.isEmpty()) return@coroutineScope FeedResult(emptyList(), 0)
 
@@ -124,4 +161,17 @@ class SteamCacheService(
             failedCount = items.count { it.gamesError }
         )
     }
+    @Serializable
+    data class GameGroup(
+        val gameName: String,
+        val players: List<PlayerSummary>
+    )
+
+    @Serializable
+    data class GameTrend(
+        val gameName: String,
+        val friendCount: Int,
+        val totalPlaytime: Int
+    )
+
 }
